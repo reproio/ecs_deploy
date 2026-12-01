@@ -407,6 +407,45 @@ RSpec.describe EcsDeploy::Service do
         expect(ecs_client.api_requests.count { |r| r[:operation_name] == :describe_services }).to eq(1)
       end
 
+      it "keeps waiting while rollout_state is IN_PROGRESS even if task counts already match" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY", rollout_state: "IN_PROGRESS" }])] },
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY", rollout_state: "COMPLETED" }])] },
+        ])
+
+        described_class.wait_all_running([service])
+
+        expect(ecs_client.api_requests.count { |r| r[:operation_name] == :describe_services }).to eq(2)
+      end
+
+      it "waits for the old deployment to drain after rollout_state is COMPLETED" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([
+            { id: "ecs-svc/new", status: "PRIMARY", rollout_state: "COMPLETED" },
+            { id: "ecs-svc/old", status: "ACTIVE", rollout_state: "COMPLETED" },
+          ])] },
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY", rollout_state: "COMPLETED" }])] },
+        ])
+
+        described_class.wait_all_running([service])
+
+        expect(ecs_client.api_requests.count { |r| r[:operation_name] == :describe_services }).to eq(2)
+      end
+
+      it "falls back to task counts when rollout_state is not returned" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY" }], running_count: 0)] },
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY" }])] },
+        ])
+
+        described_class.wait_all_running([service])
+
+        expect(ecs_client.api_requests.count { |r| r[:operation_name] == :describe_services }).to eq(2)
+      end
+
       it "raises RollbackFailedError when the rollback deployment failed" do
         service = build_rolling_service
         ecs_client.stub_responses(:describe_services, [

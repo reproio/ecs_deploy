@@ -126,7 +126,7 @@ namespace :ecs do
     end
   end
 
-  desc "Show the in-progress (or, if none, the most recent) ECS service deployment for services in :ecs_services"
+  desc "Show the in-progress (or, if none, the most recent) ECS service deployment for services in :ecs_services (FAIL_ON_ERROR=1: fail if it was rolled back or stopped)"
   task latest_deployment: [:configure] do
     if fetch(:ecs_services)
       regions = Array(fetch(:ecs_region))
@@ -135,6 +135,7 @@ namespace :ecs do
         services: fetch(:ecs_services),
         regions: regions,
         default_cluster: fetch(:ecs_default_cluster),
+        fail_on_error: %w[1 true yes].include?(ENV["FAIL_ON_ERROR"].to_s.downcase),
       )
     end
   end

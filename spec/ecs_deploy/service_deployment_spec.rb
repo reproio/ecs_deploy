@@ -189,6 +189,42 @@ RSpec.describe EcsDeploy::ServiceDeployment do
       expect(logdev.string).to include("service_deployment_arn=arn:sd/latest")
     end
 
+    describe "fail_on_error" do
+      def run_latest(status, fail_on_error:)
+        ecs_client.stub_responses(:list_service_deployments, [
+          { service_deployments: [{ service_deployment_arn: "arn:sd/1", created_at: Time.now }] },
+        ])
+        ecs_client.stub_responses(:describe_service_deployments, service_deployments: [
+          { service_deployment_arn: "arn:sd/1", status: status },
+        ])
+        described_class.describe_latest(
+          services: [{ name: "svc1", cluster: "cluster1" }],
+          regions: ["us-east-1"],
+          default_cluster: "default-cluster",
+          fail_on_error: fail_on_error,
+        )
+      end
+
+      it "raises DeploymentFailedError when the latest deployment was rolled back" do
+        expect { run_latest("ROLLBACK_SUCCESSFUL", fail_on_error: true) }
+          .to raise_error(EcsDeploy::Service::DeploymentFailedError, /status=ROLLBACK_SUCCESSFUL/)
+      end
+
+      it "raises RollbackFailedError when the rollback failed" do
+        expect { run_latest("ROLLBACK_FAILED", fail_on_error: true) }
+          .to raise_error(EcsDeploy::Service::RollbackFailedError)
+      end
+
+      it "does not raise for an in-flight or successful deployment" do
+        expect { run_latest("IN_PROGRESS", fail_on_error: true) }.not_to raise_error
+        expect { run_latest("SUCCESSFUL", fail_on_error: true) }.not_to raise_error
+      end
+
+      it "does not raise without fail_on_error" do
+        expect { run_latest("ROLLBACK_FAILED", fail_on_error: false) }.not_to raise_error
+      end
+    end
+
     it "logs when the service has no deployments" do
       ecs_client.stub_responses(:list_service_deployments, service_deployments: [])
 

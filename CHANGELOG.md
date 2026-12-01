@@ -5,7 +5,7 @@
 ### New feature
 
 - Add `ecs:describe_deployment`, `ecs:continue_deployment[hook_id]`, `ecs:rollback_deployment[hook_id]`, `ecs:stop_deployment[service_deployment_arn]` capistrano tasks for operating ECS-managed blue/green deployments (lifecycle hook approval / rollback / abort).
-- Add `ecs:latest_deployment` capistrano task that shows the in-progress service deployment, or the most recent one if none is in progress, including its status, circuit breaker state and rollback details.
+- Add `ecs:latest_deployment` capistrano task that shows the in-progress service deployment, or the most recent one if none is in progress, including its status, circuit breaker state and rollback details. With `FAIL_ON_ERROR=1`, the task fails when the deployment ended in `ROLLBACK_SUCCESSFUL`, `ROLLBACK_FAILED` or `STOPPED`.
 
 ### Breaking change
 
@@ -14,6 +14,7 @@
 ### Enhancement
 
 - `EcsDeploy::Service.wait_all_running` (used by `ecs:deploy`) now raises `EcsDeploy::Service::DeploymentFailedError` when the deployment circuit breaker fails a deployment (rolled back or not), and `EcsDeploy::Service::RollbackFailedError` when the rollback also fails, instead of finishing successfully after the rollback. `wait_strategy: :service_deployment` now keeps waiting while a rollback is in progress.
+- `wait_strategy: :legacy` now waits for the started deployment to reach `rolloutState: COMPLETED` when ECS returns it, instead of only comparing task counts (which could finish before tasks became healthy behind the load balancer). Services without `rolloutState` keep the previous check.
 - Add `wait_strategy` option to `EcsDeploy::Service` for ECS-managed blue/green deployments (`DeploymentController.Type=ECS` with `BLUE_GREEN`/`LINEAR`/`CANARY`). `wait_all_running` now auto-detects ECS-managed deployments and skips polling so Capistrano sessions do not block on multi-day Pause Hooks.
 - `EcsDeploy::Service#update_service` now forwards every field accepted by `Aws::ECS::Client#update_service` (aws-sdk-ecs 1.238+), including fields added after this gem release. Options that ECS cannot apply on an existing service (`launch_type`, `scheduling_strategy`, `role`, `client_token`, `deployment_controller`) are detected and logged as warnings when the user's value differs from the current service. `desired_count: 0` and `propagate_tags: "NONE"` are now honored (previously silently dropped by a truthiness check).
 - Bump minimum `aws-sdk-ecs` to `1.238` for `continue_service_deployment`, `stop_service_deployment`, `LINEAR`/`CANARY` strategy, `lifecycle_hooks`, and `LoadBalancer.advanced_configuration`.

@@ -266,28 +266,46 @@ module EcsDeploy
 
     # Returns nil while the deployment is still going, or [:ok] / [error_class, message]
     # once it settled.
+    # rollout_state is the steady-state judgement made by ECS itself, so it is
+    # preferred. It is returned only for the rolling update (ECS) deployment
+    # type not behind a Classic Load Balancer; otherwise fall back to counting
+    # deployments and tasks like the services_stable waiter.
     def self.legacy_deployment_result(service, s)
       primary = s.deployments.find { |d| d.status == "PRIMARY" }
       ours_id = service&.deployment_id
-
-      if ours_id
-        ours = s.deployments.find { |d| d.id == ours_id }
-        if primary && primary.id != ours_id && primary.rollout_state == "FAILED"
-          return [RollbackFailedError, "rollback of service [#{s.service_name}] failed: #{primary.rollout_state_reason}"]
-        end
-        if ours&.rollout_state == "FAILED" && primary&.id == ours_id
-          # Circuit breaker tripped without rollback.
-          return [DeploymentFailedError, "deployment of service [#{s.service_name}] failed: #{ours.rollout_state_reason}"]
-        end
-      end
-
+      ours = ours_id && s.deployments.find { |d| d.id == ours_id }
       # cf. https://github.com/aws/aws-sdk-ruby/blob/master/gems/aws-sdk-ecs/lib/aws-sdk-ecs/waiters.rb#L91-L96
-      return nil unless s.deployments.size == 1 && s.running_count == s.desired_count
+      stable = s.deployments.size == 1 && s.running_count == s.desired_count
 
       if ours_id && primary && primary.id != ours_id
-        return [DeploymentFailedError, "deployment of service [#{s.service_name}] failed and was rolled back to #{primary.task_definition}"]
+        # Another deployment took over the one we started: a circuit breaker rollback.
+        rolled_back = [DeploymentFailedError, "deployment of service [#{s.service_name}] failed and was rolled back to #{primary.task_definition}"]
+        case primary.rollout_state
+        when "FAILED"
+          return [RollbackFailedError, "rollback of service [#{s.service_name}] failed: #{primary.rollout_state_reason}"]
+        when "COMPLETED"
+          return rolled_back
+        when nil
+          return stable ? rolled_back : nil
+        else
+          return nil
+        end
       end
-      [:ok]
+
+      if ours&.rollout_state
+        case ours.rollout_state
+        when "FAILED"
+          # Circuit breaker tripped without rollback.
+          return [DeploymentFailedError, "deployment of service [#{s.service_name}] failed: #{ours.rollout_state_reason}"]
+        when "COMPLETED"
+          # Also wait for the old deployment to drain, as before.
+          return s.deployments.size == 1 ? [:ok] : nil
+        else
+          return nil
+        end
+      end
+
+      stable ? [:ok] : nil
     end
 
     def self.legacy_threads(client, cluster, all_services, targets)

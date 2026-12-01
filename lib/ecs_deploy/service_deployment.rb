@@ -2,6 +2,7 @@ module EcsDeploy
   module ServiceDeployment
     IN_FLIGHT_STATUSES = %w[IN_PROGRESS PENDING].freeze
     DESCRIBE_STATUSES = %w[IN_PROGRESS PENDING STOPPED].freeze
+    FAILED_STATUSES = %w[ROLLBACK_SUCCESSFUL ROLLBACK_FAILED STOPPED].freeze
 
     class HookNotFoundError < StandardError; end
 
@@ -17,15 +18,25 @@ module EcsDeploy
 
     # Logs the in-flight service deployment of each service, or the most recent
     # one when nothing is in flight.
-    def describe_latest(services:, regions:, default_cluster:)
+    # With fail_on_error, raises DeploymentFailedError (or RollbackFailedError)
+    # when a shown deployment ended in one of FAILED_STATUSES. In-flight
+    # deployments are not treated as errors.
+    def describe_latest(services:, regions:, default_cluster:, fail_on_error: false)
+      failed = []
       each_target(services: services, regions: regions, default_cluster: default_cluster) do |client, cluster, svc|
         d = latest_deployment(client, cluster, svc[:name])
         if d
           log_deployment_detail(d, service_name: svc[:name], cluster: cluster)
+          failed << [svc[:name], cluster, d] if FAILED_STATUSES.include?(d.status)
         else
           EcsDeploy.logger.info "no service deployment found for [#{svc[:name]}] [#{cluster}]"
         end
       end
+      return if !fail_on_error || failed.empty?
+
+      messages = failed.map { |name, cluster, d| "[#{name}] [#{cluster}] status=#{d.status} (#{d.service_deployment_arn})" }
+      klass = failed.any? { |*, d| d.status == "ROLLBACK_FAILED" } ? EcsDeploy::Service::RollbackFailedError : EcsDeploy::Service::DeploymentFailedError
+      raise klass, "latest service deployment failed: #{messages.join("; ")}"
     end
 
     def latest_deployment(client, cluster, service_name)
