@@ -242,14 +242,43 @@ set :ecs_services, [
 |--------|--------|---------|
 | `wait_strategy:` | `nil` (auto), `:legacy`, `:none`, `:service_deployment` | `nil` auto-detects ECS-managed deployments and skips waiting (multi-day Pause Hooks make blocking impractical). `:legacy` matches pre-1.1 behavior. `:service_deployment` polls `list_service_deployments` (not recommended for sessions). |
 
+When `ecs:deploy` waits for a service (`:legacy` or `:service_deployment`) and the deployment circuit breaker fails the deployment, the task raises `EcsDeploy::Service::DeploymentFailedError` (whether ECS rolled back or left the failed deployment in place). If the rollback itself fails, it raises `EcsDeploy::Service::RollbackFailedError`, a subclass of `DeploymentFailedError`. Either way `cap` exits with a non-zero status.
+
+For rolling update (`ECS`) services, `:legacy` waits until the deployment it started reaches `rolloutState: COMPLETED` (the steady state judged by ECS, e.g. load balancer health checks passed) and the old deployment is drained. For services without `rolloutState` (e.g. `CODE_DEPLOY`, Classic Load Balancer), it falls back to `deployments.size == 1 && runningCount == desiredCount`.
+
+For ECS-managed blue/green deployments that `ecs:deploy` does not wait for, run `ecs:latest_deployment FAIL_ON_ERROR=1` afterwards (e.g. as a later CI step) to fail when the deployment was rolled back.
+
 ### Operational tasks
 
 ```sh
 bundle exec cap <stage> ecs:describe_deployment              # list in-flight deployments with lifecycle hook details
+bundle exec cap <stage> ecs:latest_deployment                # print the in-progress deployment, or the most recent one if none, as JSON
+bundle exec cap <stage> ecs:latest_deployment FAIL_ON_ERROR=1 # same, but exit non-zero if it ended in ROLLBACK_SUCCESSFUL, ROLLBACK_FAILED or STOPPED
 bundle exec cap <stage> ecs:continue_deployment[hook-id]     # approve a paused lifecycle hook
 bundle exec cap <stage> ecs:rollback_deployment[hook-id]     # reject a paused lifecycle hook (ECS rolls back)
 bundle exec cap <stage> ecs:stop_deployment[arn]             # stop an in-progress deployment; STOP_TYPE=ABORT or ROLLBACK
 ```
+
+`ecs:latest_deployment` prints a JSON array to stdout, one element per service and region. `service_deployment` is the `DescribeServiceDeployments` result with snake_case keys and ISO 8601 times (`null` if the service has no deployment). `failed` is true when it ended in `ROLLBACK_SUCCESSFUL`, `ROLLBACK_FAILED` or `STOPPED`.
+
+```json
+[
+  {
+    "service": "myapp",
+    "cluster": "myapp-cluster",
+    "region": "ap-northeast-1",
+    "failed": true,
+    "service_deployment": {
+      "service_deployment_arn": "arn:aws:ecs:...",
+      "status": "ROLLBACK_SUCCESSFUL",
+      "deployment_circuit_breaker": { "status": "TRIGGERED", "failure_count": 3, "threshold": 3 },
+      "rollback": { "reason": "...", "started_at": "2026-12-01T10:00:00Z", "service_revision_arn": "arn:aws:ecs:..." }
+    }
+  }
+]
+```
+
+For example: `bundle exec cap <stage> ecs:latest_deployment | jq -r '.[] | "\(.service) \(.service_deployment.status)"'`
 
 ### Caveats
 

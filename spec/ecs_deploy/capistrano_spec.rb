@@ -111,3 +111,46 @@ RSpec.describe "ecs:deploy capistrano task" do
     expect(invoked).to eq(["a"])
   end
 end
+
+RSpec.describe "ecs:latest_deployment capistrano task" do
+  let(:results) do
+    [{ service: "svc1", cluster: "default-cluster", region: "us-east-1", failed: true,
+       service_deployment: { service_deployment_arn: "arn:sd/1", status: "ROLLBACK_SUCCESSFUL" } }]
+  end
+
+  before(:all) do
+    Rake.application = Rake::Application.new
+    load File.expand_path("../../lib/ecs_deploy/capistrano.rb", __dir__)
+  end
+
+  before do
+    Thread.current[:capistrano_settings] = {
+      ecs_default_cluster: "default-cluster",
+      ecs_region: "us-east-1",
+      ecs_services: [{ name: "svc1" }],
+    }
+    Rake::Task["ecs:configure"].clear_actions
+    Rake::Task["ecs:configure"].reenable
+    Rake::Task["ecs:latest_deployment"].reenable
+    allow(EcsDeploy::ServiceDeployment).to receive(:latest).and_return(results)
+  end
+
+  after do
+    Thread.current[:capistrano_settings] = nil
+    ENV.delete("FAIL_ON_ERROR")
+  end
+
+  it "prints the results as JSON to stdout" do
+    expect { Rake::Task["ecs:latest_deployment"].invoke }
+      .to output(satisfy { |out| JSON.parse(out) == JSON.parse(JSON.generate(results)) }).to_stdout
+    expect(EcsDeploy::ServiceDeployment).to have_received(:latest)
+      .with(services: [{ name: "svc1" }], regions: ["us-east-1"], default_cluster: "default-cluster")
+  end
+
+  it "fails after printing when FAIL_ON_ERROR is set and a deployment failed" do
+    ENV["FAIL_ON_ERROR"] = "1"
+    expect {
+      expect { Rake::Task["ecs:latest_deployment"].invoke }.to raise_error(EcsDeploy::Service::DeploymentFailedError)
+    }.to output(/ROLLBACK_SUCCESSFUL/).to_stdout
+  end
+end
