@@ -1,5 +1,6 @@
 require 'ecs_deploy'
 require 'ecs_deploy/instance_fluctuation_manager'
+require "json"
 
 namespace :ecs do
   task :configure do
@@ -126,17 +127,20 @@ namespace :ecs do
     end
   end
 
-  desc "Show the in-progress (or, if none, the most recent) ECS service deployment for services in :ecs_services (FAIL_ON_ERROR=1: fail if it was rolled back or stopped)"
+  desc "Print the in-progress (or, if none, the most recent) ECS service deployment of each service in :ecs_services as JSON (FAIL_ON_ERROR=1: fail if it was rolled back or stopped)"
   task latest_deployment: [:configure] do
     if fetch(:ecs_services)
       regions = Array(fetch(:ecs_region))
       regions = [EcsDeploy.config.default_region] if regions.empty?
-      EcsDeploy::ServiceDeployment.describe_latest(
+      results = EcsDeploy::ServiceDeployment.latest(
         services: fetch(:ecs_services),
         regions: regions,
         default_cluster: fetch(:ecs_default_cluster),
-        fail_on_error: %w[1 true yes].include?(ENV["FAIL_ON_ERROR"].to_s.downcase),
       )
+      $stdout.puts JSON.pretty_generate(results)
+      if %w[1 true yes].include?(ENV["FAIL_ON_ERROR"].to_s.downcase)
+        EcsDeploy::ServiceDeployment.raise_if_failed(results)
+      end
     end
   end
 

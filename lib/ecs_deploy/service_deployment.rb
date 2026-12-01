@@ -1,3 +1,5 @@
+require "time"
+
 module EcsDeploy
   module ServiceDeployment
     IN_FLIGHT_STATUSES = %w[IN_PROGRESS PENDING].freeze
@@ -16,26 +18,38 @@ module EcsDeploy
       end
     end
 
-    # Logs the in-flight service deployment of each service, or the most recent
-    # one when nothing is in flight.
-    # With fail_on_error, raises DeploymentFailedError (or RollbackFailedError)
-    # when a shown deployment ended in one of FAILED_STATUSES. In-flight
-    # deployments are not treated as errors.
-    def describe_latest(services:, regions:, default_cluster:, fail_on_error: false)
-      failed = []
-      each_target(services: services, regions: regions, default_cluster: default_cluster) do |client, cluster, svc|
+    # Returns, for each service and region, the in-flight service deployment,
+    # or the most recent one when nothing is in flight, as a JSON-ready Hash:
+    #   { service:, cluster:, region:, failed:, service_deployment: {...} or nil }
+    # `failed` is true when the deployment ended in one of FAILED_STATUSES;
+    # in-flight deployments are never failed.
+    def latest(services:, regions:, default_cluster:)
+      results = []
+      each_target(services: services, regions: regions, default_cluster: default_cluster) do |client, cluster, svc, region|
         d = latest_deployment(client, cluster, svc[:name])
-        if d
-          log_deployment_detail(d, service_name: svc[:name], cluster: cluster)
-          failed << [svc[:name], cluster, d] if FAILED_STATUSES.include?(d.status)
-        else
-          EcsDeploy.logger.info "no service deployment found for [#{svc[:name]}] [#{cluster}]"
-        end
+        results << {
+          service: svc[:name],
+          cluster: cluster,
+          region: region,
+          failed: d ? FAILED_STATUSES.include?(d.status) : false,
+          service_deployment: d && json_ready(d.to_h),
+        }
       end
-      return if !fail_on_error || failed.empty?
+      results
+    end
 
-      messages = failed.map { |name, cluster, d| "[#{name}] [#{cluster}] status=#{d.status} (#{d.service_deployment_arn})" }
-      klass = failed.any? { |*, d| d.status == "ROLLBACK_FAILED" } ? EcsDeploy::Service::RollbackFailedError : EcsDeploy::Service::DeploymentFailedError
+    # Raises DeploymentFailedError (RollbackFailedError if any rollback failed)
+    # when a result of .latest is failed.
+    def raise_if_failed(results)
+      failed = results.select { |r| r[:failed] }
+      return if failed.empty?
+
+      messages = failed.map do |r|
+        d = r[:service_deployment]
+        "[#{r[:service]}] [#{r[:cluster]}] [#{r[:region]}] status=#{d[:status]} (#{d[:service_deployment_arn]})"
+      end
+      rollback_failed = failed.any? { |r| r[:service_deployment][:status] == "ROLLBACK_FAILED" }
+      klass = rollback_failed ? EcsDeploy::Service::RollbackFailedError : EcsDeploy::Service::DeploymentFailedError
       raise klass, "latest service deployment failed: #{messages.join("; ")}"
     end
 
@@ -60,28 +74,13 @@ module EcsDeploy
       briefs
     end
 
-    def log_deployment_detail(d, service_name:, cluster:)
-      logger = EcsDeploy.logger
-      logger.info "[#{service_name}] [#{cluster}] service_deployment_arn=#{d.service_deployment_arn}"
-      logger.info "  status=#{d.status}#{d.status_reason ? " reason=#{d.status_reason}" : ""}#{d.lifecycle_stage ? " lifecycle_stage=#{d.lifecycle_stage}" : ""}"
-      logger.info "  created_at=#{d.created_at} started_at=#{d.started_at} finished_at=#{d.finished_at} stopped_at=#{d.stopped_at}"
-      if (t = d.target_service_revision)
-        logger.info "  target_revision=#{t.arn} running=#{t.running_task_count} pending=#{t.pending_task_count} requested=#{t.requested_task_count}"
-      end
-      Array(d.source_service_revisions).each do |s|
-        logger.info "  source_revision=#{s.arn} running=#{s.running_task_count} pending=#{s.pending_task_count} requested=#{s.requested_task_count}"
-      end
-      if (cb = d.deployment_circuit_breaker)
-        logger.info "  circuit_breaker status=#{cb.status} failure_count=#{cb.failure_count} threshold=#{cb.threshold}"
-      end
-      if (a = d.alarms)
-        logger.info "  alarms status=#{a.status} triggered=#{Array(a.triggered_alarm_names).join(",")}"
-      end
-      if (r = d.rollback)
-        logger.info "  rollback started_at=#{r.started_at} revision=#{r.service_revision_arn} reason=#{r.reason}"
-      end
-      Array(d.lifecycle_hook_details).each do |hook|
-        logger.info "  hook_id=#{hook.hook_id} target=#{hook.target_type} status=#{hook.status} expires_at=#{hook.expires_at} timeout_action=#{hook.timeout_action}"
+    # Converts Time values (which JSON would render with Time#to_s) to ISO 8601.
+    def json_ready(value)
+      case value
+      when Hash then value.transform_values { |v| json_ready(v) }
+      when Array then value.map { |v| json_ready(v) }
+      when Time then value.utc.iso8601
+      else value
       end
     end
 
@@ -116,7 +115,7 @@ module EcsDeploy
         cluster = svc[:cluster] || default_cluster
         regions.each do |r|
           client = Aws::ECS::Client.new(EcsDeploy.config.ecs_client_params.merge(region: r))
-          yield client, cluster, svc
+          yield client, cluster, svc, r
         end
       end
     end

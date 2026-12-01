@@ -5,7 +5,7 @@
 ### New feature
 
 - Add `ecs:describe_deployment`, `ecs:continue_deployment[hook_id]`, `ecs:rollback_deployment[hook_id]`, `ecs:stop_deployment[service_deployment_arn]` capistrano tasks for operating ECS-managed blue/green deployments (lifecycle hook approval / rollback / abort).
-- Add `ecs:latest_deployment` capistrano task that shows the in-progress service deployment, or the most recent one if none is in progress, including its status, circuit breaker state and rollback details. With `FAIL_ON_ERROR=1`, the task fails when the deployment ended in `ROLLBACK_SUCCESSFUL`, `ROLLBACK_FAILED` or `STOPPED`.
+- Add `ecs:latest_deployment` capistrano task that prints the in-progress service deployment, or the most recent one if none is in progress, as JSON (status, revisions, circuit breaker state, rollback details, lifecycle hooks). With `FAIL_ON_ERROR=1`, the task fails when the deployment ended in `ROLLBACK_SUCCESSFUL`, `ROLLBACK_FAILED` or `STOPPED`.
 
 ### Breaking change
 
