@@ -130,4 +130,71 @@ RSpec.describe EcsDeploy::ServiceDeployment do
       expect(call[:params]).to eq(service_deployment_arn: "arn:aws:ecs:::service-deployment/abc")
     end
   end
+
+  describe ".describe_latest" do
+    let(:logdev) { StringIO.new }
+
+    before do
+      EcsDeploy.instance_variable_set(:@logger, Logger.new(logdev))
+    end
+
+    def run
+      described_class.describe_latest(
+        services: [{ name: "svc1", cluster: "cluster1" }],
+        regions: ["us-east-1"],
+        default_cluster: "default-cluster",
+      )
+    end
+
+    it "shows the in-flight deployment when there is one" do
+      ecs_client.stub_responses(:list_service_deployments, [
+        { service_deployments: [{ service_deployment_arn: "arn:sd/running", created_at: Time.now }] },
+      ])
+      ecs_client.stub_responses(:describe_service_deployments, service_deployments: [
+        {
+          service_deployment_arn: "arn:sd/running",
+          status: "ROLLBACK_IN_PROGRESS",
+          deployment_circuit_breaker: { status: "TRIGGERED", failure_count: 3, threshold: 3 },
+          rollback: { reason: "circuit breaker", service_revision_arn: "arn:rev/1" },
+        },
+      ])
+
+      run
+
+      list_reqs = ecs_client.api_requests.select { |r| r[:operation_name] == :list_service_deployments }
+      expect(list_reqs.size).to eq(1)
+      expect(list_reqs[0][:params][:status]).to include("IN_PROGRESS", "ROLLBACK_IN_PROGRESS")
+      expect(logdev.string).to include("service_deployment_arn=arn:sd/running")
+      expect(logdev.string).to include("status=ROLLBACK_IN_PROGRESS")
+      expect(logdev.string).to include("circuit_breaker status=TRIGGERED failure_count=3 threshold=3")
+      expect(logdev.string).to include("rollback started_at=")
+    end
+
+    it "falls back to the most recent deployment across pages" do
+      ecs_client.stub_responses(:list_service_deployments, [
+        { service_deployments: [] },
+        { service_deployments: [{ service_deployment_arn: "arn:sd/old", created_at: Time.now - 7200 }], next_token: "t" },
+        { service_deployments: [{ service_deployment_arn: "arn:sd/latest", created_at: Time.now - 60 }] },
+      ])
+      ecs_client.stub_responses(:describe_service_deployments, ->(ctx) {
+        { service_deployments: [{ service_deployment_arn: ctx.params[:service_deployment_arns][0], status: "SUCCESSFUL" }] }
+      })
+
+      run
+
+      list_reqs = ecs_client.api_requests.select { |r| r[:operation_name] == :list_service_deployments }
+      expect(list_reqs.size).to eq(3)
+      expect(list_reqs[1][:params]).not_to have_key(:status)
+      expect(list_reqs[2][:params][:next_token]).to eq("t")
+      expect(logdev.string).to include("service_deployment_arn=arn:sd/latest")
+    end
+
+    it "logs when the service has no deployments" do
+      ecs_client.stub_responses(:list_service_deployments, service_deployments: [])
+
+      run
+
+      expect(logdev.string).to include("no service deployment found for [svc1] [cluster1]")
+    end
+  end
 end

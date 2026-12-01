@@ -126,6 +126,19 @@ namespace :ecs do
     end
   end
 
+  desc "Show the in-progress (or, if none, the most recent) ECS service deployment for services in :ecs_services"
+  task latest_deployment: [:configure] do
+    if fetch(:ecs_services)
+      regions = Array(fetch(:ecs_region))
+      regions = [EcsDeploy.config.default_region] if regions.empty?
+      EcsDeploy::ServiceDeployment.describe_latest(
+        services: fetch(:ecs_services),
+        regions: regions,
+        default_cluster: fetch(:ecs_default_cluster),
+      )
+    end
+  end
+
   desc "Continue an ECS service deployment paused at a lifecycle hook"
   task :continue_deployment, [:hook_id] => [:configure] do |_t, args|
     raise "hook_id is required: cap ... ecs:continue_deployment[hook_id]" unless args[:hook_id]

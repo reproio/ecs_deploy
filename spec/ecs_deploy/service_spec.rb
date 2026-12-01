@@ -353,5 +353,99 @@ RSpec.describe EcsDeploy::Service do
       expect(ops).to include(:describe_services)
       expect(ops).not_to include(:list_service_deployments)
     end
+
+    context "with the deployment circuit breaker" do
+      before do
+        allow(EcsDeploy.config).to receive(:ecs_wait_until_services_stable_delay).and_return(0)
+      end
+
+      def build_rolling_service(**opts)
+        build_service_after_deploy(
+          stub_create_service: { deployments: [{ id: "ecs-svc/new", status: "PRIMARY", task_definition: "td1:2" }] },
+          **opts,
+        )
+      end
+
+      def service_state(deployments, running_count: 1)
+        { service_name: "svc1", status: "ACTIVE", desired_count: 1, running_count: running_count, deployments: deployments, events: [] }
+      end
+
+      it "succeeds when the started deployment completes" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([{ id: "ecs-svc/new", status: "PRIMARY", rollout_state: "COMPLETED" }])] },
+        ])
+
+        expect { described_class.wait_all_running([service]) }.not_to raise_error
+      end
+
+      it "raises DeploymentFailedError when the deployment was rolled back" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([
+            { id: "ecs-svc/old", status: "PRIMARY", rollout_state: "IN_PROGRESS", task_definition: "td1:1" },
+            { id: "ecs-svc/new", status: "ACTIVE", rollout_state: "FAILED", rollout_state_reason: "circuit breaker" },
+          ])] },
+          { services: [service_state([{ id: "ecs-svc/old", status: "PRIMARY", rollout_state: "COMPLETED", task_definition: "td1:1" }])] },
+        ])
+
+        expect { described_class.wait_all_running([service]) }.to raise_error(described_class::DeploymentFailedError, /rolled back to td1:1/) { |e|
+          expect(e).not_to be_a(described_class::RollbackFailedError)
+        }
+      end
+
+      it "raises DeploymentFailedError immediately when the deployment failed without rollback" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([
+            { id: "ecs-svc/new", status: "PRIMARY", rollout_state: "FAILED", rollout_state_reason: "circuit breaker" },
+            { id: "ecs-svc/old", status: "ACTIVE", rollout_state: "COMPLETED" },
+          ], running_count: 0)] },
+        ])
+
+        expect { described_class.wait_all_running([service]) }.to raise_error(described_class::DeploymentFailedError, /circuit breaker/)
+        expect(ecs_client.api_requests.count { |r| r[:operation_name] == :describe_services }).to eq(1)
+      end
+
+      it "raises RollbackFailedError when the rollback deployment failed" do
+        service = build_rolling_service
+        ecs_client.stub_responses(:describe_services, [
+          { services: [service_state([
+            { id: "ecs-svc/old", status: "PRIMARY", rollout_state: "FAILED", rollout_state_reason: "rollback failed" },
+            { id: "ecs-svc/new", status: "ACTIVE", rollout_state: "FAILED" },
+          ], running_count: 0)] },
+        ])
+
+        expect { described_class.wait_all_running([service]) }.to raise_error(described_class::RollbackFailedError, /rollback failed/)
+      end
+
+      describe "with wait_strategy: :service_deployment" do
+        def run_with_final_status(status)
+          service = build_rolling_service(wait_strategy: :service_deployment)
+          ecs_client.stub_responses(:list_service_deployments, [
+            { service_deployments: [{ service_deployment_arn: "arn:sd/1" }] },
+            { service_deployments: [] },
+          ])
+          ecs_client.stub_responses(:describe_service_deployments, service_deployments: [
+            { service_deployment_arn: "arn:sd/1", status: status, status_reason: "reason" },
+          ])
+          described_class.wait_all_running([service])
+        end
+
+        it "waits while a rollback is in progress" do
+          run_with_final_status("SUCCESSFUL")
+          req = ecs_client.api_requests.find { |r| r[:operation_name] == :list_service_deployments }
+          expect(req[:params][:status]).to include("ROLLBACK_IN_PROGRESS", "ROLLBACK_REQUESTED")
+        end
+
+        it "raises DeploymentFailedError when rolled back" do
+          expect { run_with_final_status("ROLLBACK_SUCCESSFUL") }.to raise_error(described_class::DeploymentFailedError, /ROLLBACK_SUCCESSFUL/)
+        end
+
+        it "raises RollbackFailedError when the rollback failed" do
+          expect { run_with_final_status("ROLLBACK_FAILED") }.to raise_error(described_class::RollbackFailedError)
+        end
+      end
+    end
   end
 end

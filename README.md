@@ -242,10 +242,13 @@ set :ecs_services, [
 |--------|--------|---------|
 | `wait_strategy:` | `nil` (auto), `:legacy`, `:none`, `:service_deployment` | `nil` auto-detects ECS-managed deployments and skips waiting (multi-day Pause Hooks make blocking impractical). `:legacy` matches pre-1.1 behavior. `:service_deployment` polls `list_service_deployments` (not recommended for sessions). |
 
+When `ecs:deploy` waits for a service (`:legacy` or `:service_deployment`) and the deployment circuit breaker fails the deployment, the task raises `EcsDeploy::Service::DeploymentFailedError` (whether ECS rolled back or left the failed deployment in place). If the rollback itself fails, it raises `EcsDeploy::Service::RollbackFailedError`, a subclass of `DeploymentFailedError`. Either way `cap` exits with a non-zero status.
+
 ### Operational tasks
 
 ```sh
 bundle exec cap <stage> ecs:describe_deployment              # list in-flight deployments with lifecycle hook details
+bundle exec cap <stage> ecs:latest_deployment                # show the in-progress deployment, or the most recent one if none (status, circuit breaker, rollback)
 bundle exec cap <stage> ecs:continue_deployment[hook-id]     # approve a paused lifecycle hook
 bundle exec cap <stage> ecs:rollback_deployment[hook-id]     # reject a paused lifecycle hook (ECS rolls back)
 bundle exec cap <stage> ecs:stop_deployment[arn]             # stop an in-progress deployment; STOP_TYPE=ABORT or ROLLBACK
