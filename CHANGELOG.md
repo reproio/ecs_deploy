@@ -10,11 +10,6 @@
 ### Breaking change
 
 - `ecs:deploy` capistrano task now passes the entire service hash through to `EcsDeploy::Service.new` instead of forwarding an explicit allow-list of keys. New SDK fields (e.g. `deployment_controller`, `platform_version`, `service_connect_configuration`, `volume_configurations`, `availability_zone_rebalancing`, `load_balancers[].advanced_configuration`) are supported automatically without gem updates. Any custom non-SDK keys previously placed in `set :ecs_services` entries will now reach the SDK and may cause errors — remove or rename them.
-- `EcsDeploy::Service#deploy` no longer touches the tags of an existing service when `tags` is not given. Previously, omitting `tags` removed every tag on the service. To remove all tags, pass `tags: []` explicitly.
-
-### Bug fixes
-
-- `ecs:rollback` no longer removes the tags of the services it rolls back. It now passes the `tags` configured in `set :ecs_services`.
 
 ### Enhancement
 
