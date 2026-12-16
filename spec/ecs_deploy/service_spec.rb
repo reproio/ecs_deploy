@@ -226,6 +226,35 @@ RSpec.describe EcsDeploy::Service do
       expect(update_call[:params]).not_to have_key(:propagate_tags)
     end
 
+    describe "tags" do
+      def tag_requests
+        ecs_client.api_requests.select { |r| %i[list_tags_for_resource tag_resource untag_resource].include?(r[:operation_name]) }
+      end
+
+      before do
+        ecs_client.stub_responses(:list_tags_for_resource, tags: [{ key: "team", value: "a" }, { key: "old", value: "x" }])
+      end
+
+      it "leaves existing tags untouched when :tags is not given" do
+        build.deploy
+        expect(tag_requests).to be_empty
+      end
+
+      it "syncs tags when :tags is given" do
+        build(tags: [{ key: "team", value: "b" }]).deploy
+        untag = ecs_client.api_requests.find { |r| r[:operation_name] == :untag_resource }
+        tag = ecs_client.api_requests.find { |r| r[:operation_name] == :tag_resource }
+        expect(untag[:params][:tag_keys]).to eq(["old"])
+        expect(tag[:params][:tags]).to eq([{ key: "team", value: "b" }])
+      end
+
+      it "removes all tags when :tags is explicitly empty" do
+        build(tags: []).deploy
+        untag = ecs_client.api_requests.find { |r| r[:operation_name] == :untag_resource }
+        expect(untag[:params][:tag_keys]).to contain_exactly("team", "old")
+      end
+    end
+
     it "warns and drops :role" do
       expect(EcsDeploy.logger).to receive(:warn).with(/\brole\b.*skipping/)
       build(role: "arn:aws:iam::0:role/svc-role").deploy

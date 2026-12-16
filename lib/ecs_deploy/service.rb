@@ -112,7 +112,7 @@ module EcsDeploy
       service_options[:force_new_deployment] = true if need_force_new_deployment?(current_service)
       service_options.delete(:placement_strategy) if @options[:scheduling_strategy] == 'DAEMON'
 
-      update_tags(@service_name, @options[:tags])
+      update_tags(@service_name, @options[:tags]) if @options.key?(:tags)
 
       @response = @client.update_service(service_options)
       EcsDeploy.logger.info "updated service [#{@service_name}] [#{@cluster}] [#{@region}] [#{Paint['OK', :green]}]"
